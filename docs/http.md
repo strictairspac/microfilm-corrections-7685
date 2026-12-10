@@ -19,6 +19,19 @@
 | POST | /v1/operate | command、payload、expected_generation |
 | GET | /v1/audit | after |
 | GET | /v1/measurements | generation |
+| POST | /v1/flight/query | 航班原题查询 `{issue,page,title}`（宽度归并、带圈严格区分） |
+| POST | /v1/flight/slip | 借阅签 `{raw,page,issue}`，返回 `status/volumes/pull` 调卷单 |
+| POST | /v1/flight/verify | 四人并发核对本期 48 张校样（editor 及以上） |
+| POST | /v1/flight/stage | 暂存某期改题为草稿（editor 及以上） |
+| POST | /v1/flight/publish | 凭 `receipt_no` 单独换版（publisher）；同号同内容重试不新增版次 |
+| POST | /v1/flight/demo | 一键返回航班叙述全部核验项（viewer 可调用） |
+| POST | /v1/flight/issues | 各报期版次、草稿与校样状态 |
+| POST | /v1/flight/receipts | 换目录回执列表 |
+
+航班接口的读操作（query/slip/demo/issues/receipts）要求 `viewer` 及以上；
+`verify`/`stage`/`activate`/`seed` 要求 `editor` 及以上；`publish` 要求
+`publisher`。航班工作台状态库默认取主库同目录的 `flight.sqlite3`，可用
+`FLIGHT_DB` 覆盖。
 
 变更请求需指定 Idempotency-Key。同账号使用相同键重放内容会读回原结果。换内容须换键。
 输入错误、未授权、版本冲突分别返回 400、401/403、409。错误响应带 error 和 message。

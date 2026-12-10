@@ -41,6 +41,9 @@ def command_handler(args, service, actor):
                 return None
             finally:
                 signal.signal(signal.SIGTERM, previous_handler)
+    if command == "flight":
+        from app.flight.cli import handle_flight
+        return handle_flight(args)
     if command in {"seed", "profile", "demo", "status"}:
         return getattr(service, command)()
     if command == "releases":

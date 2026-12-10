@@ -1,10 +1,21 @@
 from app import deltas, feedback, inventory, journal, observability, policies, release_checks, releases
 from app.access import Actor
 from app.db import Store
-from app.domain.contracts import COMMANDS, DEMOS, OTHER_POLICY, POLICY, PROFILE, RECORDS
+from app.domain.flight import DEFAULT_ISSUE
+from app.domain.contracts import (
+    COMMANDS,
+    DEMOS,
+    FLIGHT_QUERIES,
+    FLIGHT_RECORDS,
+    OTHER_POLICY,
+    POLICY,
+    PROFILE,
+    RECORDS,
+)
 from app.errors import BusinessError
 from app.jsoncodec import integer, object_value
 import platform
+from pathlib import Path
 from app.mutations import operate
 from app.search import live_search
 
@@ -19,7 +30,8 @@ class CatalogService:
             current = releases.active(db)
             if current is not None:
                 return {"created": False, **current}
-            inventory.ingest(db, [{"id": row["id"], "sequence": 1, "record": row} for row in RECORDS])
+            inventory.ingest(db, [{"id": row["id"], "sequence": 1, "record": row}
+                                  for row in (*RECORDS, *FLIGHT_RECORDS)])
             revision = policies.stage(db, POLICY, "seed")["revision"]
             alternate = policies.stage(db, OTHER_POLICY, "seed")["revision"]
             release = releases.publish(db, revision, 0, "seed", "seed")
@@ -27,7 +39,8 @@ class CatalogService:
             return {"created": True, **release}
 
     def profile(self):
-        return {**PROFILE, "operations": COMMANDS, "sample_queries": [item[0] for item in DEMOS]}
+        return {**PROFILE, "operations": COMMANDS, "sample_queries": [item[0] for item in DEMOS],
+                "flight_queries": FLIGHT_QUERIES}
 
     def status(self):
         mode = self.store.check()
@@ -116,3 +129,81 @@ class CatalogService:
                              "pass": actual == expected, "generation": result["generation"]})
         return {"project": PROFILE["title"], "examples": examples,
                 "passed": sum(example["pass"] for example in examples)}
+
+    def flight_db_path(self):
+        import os
+        return os.environ.get("FLIGHT_DB") or str(Path(self.store.path).with_name("flight.sqlite3"))
+
+    def flight_command(self, actor, action, payload):
+        """航班栏查题/核校/借阅签/按期换目录的统一服务入口（HTTP 与 CLI 共用）。"""
+        from app.flight.demo import run_narrative_demo
+        from app.flight.desk import FlightDesk
+
+        read_actions = {"query", "slip", "catalog", "proofs", "issues", "receipts", "demo"}
+        edit_actions = {"verify", "stage", "activate", "seed"}
+        if action in read_actions:
+            actor.require("search")
+        elif action in edit_actions:
+            actor.require("edit")
+        elif action == "publish":
+            actor.require("publish")
+        else:
+            raise BusinessError(f"Unknown flight action: {action}")
+        payload = object_value(payload, "flight payload") if payload is not None else {}
+
+        if action == "demo":
+            return run_narrative_demo()
+
+        desk = FlightDesk(self.flight_db_path())
+        try:
+            if action == "seed":
+                return desk.ensure_issue(payload.get("issue", DEFAULT_ISSUE),
+                                          actor=actor.name)
+            if action == "issues":
+                return {"issues": desk.list_issues(), "active_issue": desk.active_issue()}
+            if action == "activate":
+                return desk.set_active_issue(payload.get("issue", DEFAULT_ISSUE))
+            if action == "catalog":
+                issue = payload.get("issue", DEFAULT_ISSUE)
+                desk.ensure_issue(issue)
+                frames = desk.live_frames(issue)
+                from app.domain.flight import frame_evidence
+                return {"issue": issue, "count": len(frames),
+                        "frames": [frame_evidence(frame, frame.catalog_title) for frame in frames]}
+            if action == "proofs":
+                issue = payload.get("issue", DEFAULT_ISSUE)
+                desk.ensure_issue(issue)
+                frames = desk.live_frames(issue)
+                from app.domain.flight import build_proofs
+                return {"issue": issue, "count": len(frames),
+                        "proofs": [proof.to_dict() for proof in build_proofs(frames, issue)]}
+            if action == "verify":
+                issue = payload.get("issue", DEFAULT_ISSUE)
+                desk.ensure_issue(issue)
+                workers = payload.get("workers", 4)
+                if type(workers) is not int or not 1 <= workers <= 16:
+                    raise BusinessError("workers must be an integer from 1 through 16")
+                return desk.verify_issue(issue, workers=workers)
+            if action == "query":
+                issue = payload.get("issue") or payload.get("期") or DEFAULT_ISSUE
+                desk.ensure_issue(issue)
+                return desk.query(payload)
+            if action == "slip":
+                issue = payload.get("issue") or payload.get("期") or DEFAULT_ISSUE
+                desk.ensure_issue(issue)
+                return desk.slip(payload)
+            if action == "stage":
+                issue = payload.get("issue") or payload.get("期") or DEFAULT_ISSUE
+                change = payload.get("change") if isinstance(payload.get("change"), dict) else payload
+                return desk.stage_title_change(issue, change, actor=actor.name)
+            if action == "publish":
+                issue = payload.get("issue") or payload.get("期") or DEFAULT_ISSUE
+                receipt_no = payload.get("receipt_no") or payload.get("回执号")
+                if not receipt_no:
+                    raise BusinessError("publish 需要 receipt_no（换目录回执号）")
+                return desk.publish_drafts(issue, str(receipt_no), actor=actor.name)
+            if action == "receipts":
+                return {"receipts": desk.list_receipts(payload.get("issue"))}
+            raise BusinessError(f"Unknown flight action: {action}")
+        finally:
+            desk.close()

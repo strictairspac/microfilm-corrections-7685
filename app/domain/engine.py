@@ -1,4 +1,5 @@
 from .ledger import FrameSlot, frame_ref, positive
+from .flight import title_matches
 
 
 def evaluate(query, records, policy, context):
@@ -25,7 +26,7 @@ def evaluate(query, records, policy, context):
         except ValueError:
             malformed += 1
             continue
-        if needle is not None and needle.strip().casefold() not in title.casefold():
+        if needle is not None and not title_matches(needle.strip(), title):
             continue
         evidence = {"id":row["id"], "frame":row["frame"], "reel":reel, "frame_index":index, "sequence":sequence,
                     "heading":title, "previous_frame":f"{reel}-{index-1:03d}" if index > 1 else None,

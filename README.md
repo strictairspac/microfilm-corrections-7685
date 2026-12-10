@@ -24,6 +24,67 @@ python3 -m unittest
 正常样例首条结果为 `P-003`。异常样例命令报告结构化输入错误。
 可在已配置 pytest 的测试环境中运行 `pytest -q`。
 
+## 航班栏校样查题（《榆岸晚报》24 版）
+
+一天 24 个版面，每版各有一张正刊底片（原题“航班7”，ASCII 7）和一张增刊底片
+（原题“航班⑦”，带圈 U+2466），共 48 帧、48 张原题校样。正刊题名分四批（每批
+6 版）改录成宽字“航班７”（全角 U+FF17）后，裸串匹配使能查对的校样从 48 一路
+跌到 24（只剩 24 张带圈增刊校样）。
+
+修复规则（`app/domain/flight.py`）：
+
+- 只做**宽度归并**：全角 ASCII 区 `７`(U+FF17) 折成 `7`，所以按原题“航班7”
+  仍能取到改录为“航班７”的正刊帧（命中依据 `title_match=width_fold`）。
+- **不做 NFKC 折叠**：`⑦`(U+2466) 保留独立语义，带圈原题“航班⑦”只认增刊帧；
+  若用 NFKC，`⑦` 也会变成 `7`，两类题名会互相串用。
+- 借阅签“航班7（外圈不清）”的括号备注是当晚才能鉴定的圈痕信息，不是题名：
+  查询结果 `status=ready`、`volumes=["R707"]`（第 7 版正刊卷），库员照卷号开一卷
+  即可；不标 `pending_verification`（避免错过当天唯一借阅班车），也不把同版增刊
+  卷 `R807` 列入调卷单（避免多开磨损脆片），仅在 `alternatives_not_pulled` 留档。
+- 四人并发核对同一期 48 张校样：只读索引 + 线程池，整套耗时 p95 远低于 60ms
+  验收线（本机约 1ms 量级）。
+
+一键复现完整叙述（查对演进 48→24→48、并发 p95、借阅签裁决、按期换目录/草稿/
+失效/回执幂等）：
+
+```sh
+python3 -m app flight demo
+```
+
+常用命令（`--flight-db` 默认为 `data/flight.sqlite3`，也可用 `FLIGHT_DB` 覆盖）：
+
+```sh
+python3 -m app flight verify --rounds 101      # 48 张并发核校 + p50/p95 耗时
+python3 -m app --flight-db data/flight.sqlite3 flight slip examples/flight/slip.json
+python3 -m app --flight-db data/flight.sqlite3 flight query examples/flight/flight-query.json
+python3 -m app --flight-db data/flight.sqlite3 flight catalog
+python3 -m app --flight-db data/flight.sqlite3 flight issues
+```
+
+航班帧也已并入主检索目录（`seed` 同时载入 48 条 `FLT-*` 记录与航班版位策略），
+可直接走原有查题入口：
+
+```sh
+export CATALOG_DB=data/example.sqlite3
+python3 -m app seed
+python3 -m app --actor demo-viewer --role viewer search examples/flight/query-regular.json
+python3 -m app --actor demo-viewer --role viewer search examples/flight/query-supplement.json
+```
+
+按期换目录规则在 `app/flight/desk.py`（SQLite WAL）：别期未核改题用
+`flight stage` 留在草稿；本期核好后用 `flight publish` 凭 `receipt_no` 单独换版，
+该期版次才 +1；本期题名一旦变更，绑定旧目录摘要的 48 张旧校样置为 `invalid`，
+需重新 `flight verify`；换目录回执丢失后用**同号**重试只读回原回执
+（`flight receipts` 可查），不新增版次，同号换内容返回 409。示例：
+
+```sh
+python3 -m app --flight-db data/flight.sqlite3 flight stage examples/flight/stage-change.json
+python3 -m app --flight-db data/flight.sqlite3 flight publish examples/flight/publish-catalog.json
+```
+
+验收测试：`python3 -m pytest tests/test_flight_scenario.py -q`（23 项，含并发
+60ms 与 HTTP 角色门控）。
+
 ## 业务流程
 
 - 08:30 接收《榆岸晚报》R18 卷帧顺序表。
@@ -67,12 +128,18 @@ app/                  Python 应用入口、命令和 HTTP 服务
   feedback.py        曝光与反馈登记
   journal.py         幂等回执和审计事件
   domain/            本业务查询、写入规则与演示数据
-    contracts.py    项目约定、演示数据和可用操作
-    engine.py       在线检索、推荐或答案选择
+    contracts.py    项目约定、演示数据、航班帧夹具和可用操作
+    flight.py        航班题名宽度归并（保留带圈）、48 校样查对、并发 p95、借阅签裁决
+    engine.py       在线检索、推荐或答案选择（标题匹配走 flight 归并）
     workflow.py     业务变更校验及生成记录变更
     ledger.py        查询和写入共用的业务规则
+  flight/            航班栏按期换目录工作台
+    desk.py          多报期草稿/版次、校样绑定失效、回执同号幂等（SQLite WAL）
+    cli.py           `python3 -m app flight ...` 子命令
+    demo.py          完整叙述的一键端到端核验报告
 tests/               unittest 业务规则、并发、发布与端到端测试
-examples/            正常查询、异常查询和上线操作 JSON
+  test_flight_scenario.py 航班查题、借阅调卷、60ms 并发、换目录治理与 HTTP/CLI
+examples/            正常查询、异常查询、上线操作 JSON 与 examples/flight/ 航班样例
 docs/                HTTP 合约和发布运行说明
 Dockerfile           固定到 Python 3.11.2 的基础镜像
 compose.yaml         API 服务和 SQLite 命名卷

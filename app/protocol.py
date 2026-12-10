@@ -65,6 +65,11 @@ def dispatch_post(service, actor, path, payload, key):
         return service.preview(actor, payload)
     if path == "/v1/feedback":
         return service.add_feedback(actor, payload)
+    if path.startswith("/v1/flight/"):
+        action = path[len("/v1/flight/"):]
+        if not action or "/" in action:
+            raise Missing("No such endpoint")
+        return service.flight_command(actor, action, payload)
     commands = {"ingest", "stage", "publish", "rollback", "operate"}
     prefix = "/v1/"
     if path.startswith(prefix) and path[len(prefix):] in commands:
