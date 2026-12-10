@@ -1,0 +1,9 @@
+{
+  "command": "withdraw_frame",
+  "payload": {
+    "id": "P-003",
+    "sequence": 13,
+    "reason": "reverse exposure"
+  },
+  "expected_generation": 1
+}
